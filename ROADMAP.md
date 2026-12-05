@@ -51,7 +51,7 @@ Milestone-based development plan. Implement only the active milestone. Mark a mi
 
 ## M3 — Configurable low glucose alarm
 
-**Status:** Implemented — pending manual audio/simulation verification
+**Status:** Completed
 
 **Goal:** Raise a low-glucose alarm when the reading is below a configurable threshold.
 
@@ -61,20 +61,21 @@ Milestone-based development plan. Implement only the active milestone. Mark a mi
 - [x] Alarm state machine evaluates low glucose independently of the GUI
 - [x] UI reflects active low-glucose alarm state
 - [x] Tests cover threshold boundary cases with synthetic values
-- [ ] Manual audio and simulation verification by the user (required before marking M3 fully completed)
+- [x] Manual audio and simulation verification by the user
 
 ## M4 — Alarm sound selection and sound testing
 
-**Status:** Planned
+**Status:** Implemented — pending manual audio verification
 
 **Goal:** Allow selecting an alarm sound and testing playback on Windows.
 
 **Acceptance criteria:**
 
-- [ ] User can select from available alarm sounds
-- [ ] Test-sound action plays audio without requiring an active alarm
-- [ ] Audio playback isolated in a dedicated service
-- [ ] Missing or invalid sound files handled safely
+- [x] User can select from available alarm sounds
+- [x] Test-sound action plays audio without requiring an active alarm
+- [x] Audio playback isolated in a dedicated service
+- [x] Missing or invalid sound files handled safely
+- [ ] Manual audio verification by the user (required before marking M4 fully completed)
 
 ## M5 — Alarm snooze and automatic reactivation
 

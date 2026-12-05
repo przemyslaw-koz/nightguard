@@ -18,9 +18,9 @@ It is intended as a **supplementary overnight glucose monitor**. Its primary pur
 
 ## Current status
 
-Milestone 3 adds a configurable **audible low glucose alarm** with continuous looping playback, plus an isolated `--simulate` mode for safe manual testing.
+Milestone 4 adds **alarm sound selection**, custom WAV import, optional **random sound per episode**, and manual sound testing (**Test sound** / **Test Alarm**).
 
-**M3 does not support snooze or sound selection.** It does **not** provide audible alerts for connectivity failures or stale data when no low glucose alarm is already active (planned for M6). NightGuard is **not yet ready to replace existing overnight monitoring**. Successful automated tests do not establish clinical reliability.
+**Snooze is not implemented until M5.** Audible connectivity and stale-data alarms are not implemented until M6. Manual sound testing verifies only the tested playback conditions — successful software playback does **not** guarantee that you will wake up. System volume, headphones, and audio routing still matter. NightGuard remains a supplementary monitor and is **not ready to replace** existing overnight monitoring.
 
 See [ROADMAP.md](ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -34,8 +34,6 @@ See [ROADMAP.md](ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Installation (Windows PowerShell)
 
-From the repository root:
-
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -43,77 +41,74 @@ python -m pip install --upgrade pip
 pip install -r requirements-dev.txt
 ```
 
-Regenerate the default alarm sound (optional; asset is already committed):
+Regenerate built-in alarm sounds (optional; assets are committed):
 
 ```powershell
 python scripts\generate_alarm_sound.py
 ```
 
-## Launch the application
+## Launch
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 python main.py
 ```
 
-## Simulation mode (safe manual alarm testing)
+Simulation mode (no MongoDB / no keyring):
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
 python main.py --simulate
 ```
 
-Simulation mode:
+## Built-in alarm sounds
 
-- Never connects to MongoDB
-- Never accesses Windows Credential Manager / keyring
-- Uses isolated temporary settings (does not overwrite live settings)
-- Shows a permanent **SIMULATION MODE** banner
-- Feeds the same monitoring, alarm, and audio paths as live mode
+| Id | Display name | Pattern |
+|----|--------------|---------|
+| `emergency` | Emergency Siren | Alternating oscillating tones (default) |
+| `fire` | Fire Alarm | Short warning impulses with brief gaps |
+| `industrial` | Industrial Alarm | Slower two-tone alternating signal |
+| `pulsating` | Pulsating Alarm | Amplitude/frequency pulsating warning |
 
-Configure a low threshold via **Alarm settings**, then use the simulation controls to inject synthetic readings.
+Assets live under `assets/sounds/` and are generated with the stdlib-only script above.
 
-## Low glucose alarm
+## Sound preferences
 
-1. Open **Alarm settings**.
-2. Enter a low glucose threshold in **mg/dL** and save.
-3. Status becomes **Low glucose alarm armed** and the threshold is shown.
-4. When a valid reading is **strictly below** the threshold, the alarm becomes **ACTIVE**, the UI shows **LOW GLUCOSE**, and `assets/sounds/emergency_alarm.wav` loops via `winsound`.
-5. Exactly **at** the threshold does **not** activate (boundary rule).
-6. Subsequent low readings keep the alarm active without restarting playback.
-7. Only a **fresh, valid, verified** reading at/above the threshold (not older than the activating measurement) clears the alarm and stops audio.
+Open **Alarm settings** to configure:
 
-Failure behavior while ACTIVE:
+- Low glucose threshold (mg/dL)
+- Built-in sound selection
+- Optional custom WAV (copied to `%LOCALAPPDATA%\NightGuard\sounds\custom_alarm.wav`)
+- Optional **random built-in sound for each new alarm episode**
+- **Test sound** / **Stop test** (preview, max 5 seconds)
 
-- Connectivity loss, missing data, invalid data, stale data, or unverified data **do not** clear the alarm.
-- Stale readings above the threshold are **not** treated as proof that glucose is currently safe.
+From the main window, **Test Alarm** / **Stop test** preview the currently **saved** configuration (also max 5 seconds).
 
-Closing the app while an alarm is active requires confirmation; closing stops monitoring and audio.
+Preferences persist in `%LOCALAPPDATA%\NightGuard\settings.json` (`alarm_sound_id`, `custom_sound_enabled`, `random_alarm_sound`). Missing values default to the emergency sound for M3 upgrades.
 
-### Known M3 limitations
+### Random selection
 
-- No snooze / mute / dismiss controls
-- No sound selection
-- No audible connectivity or stale-data alarms unless a low glucose alarm is already active (M6)
-- Playback start does not prove the speaker is audible in the room
+- Chooses one built-in sound when a **new** low-glucose episode starts
+- Avoids repeating the immediately previous episode’s sound when possible
+- Keeps that sound for the whole active episode (no mid-alarm rotation)
+- Manual previews do **not** change episode history
 
-## First-run connection configuration
+### Preview vs real alarm
 
-1. Launch the application (non-simulation).
-2. When no MongoDB URI is stored, a connection dialog appears.
-3. Enter the MongoDB connection URI (masked) and database name (default: `nightscout`).
-4. Use **Test Connection**, then **Save & Connect**.
+- Real alarms always take priority over previews
+- Preview cannot interrupt an active real alarm
+- A real alarm interrupts an active preview
+- Preview timeouts / Stop test never stop a real alarm
+- Saving new preferences does not interrupt an active real alarm; they apply to the **next** episode
 
-Expected URI shape (placeholders only):
+### Fallback
 
-```text
-mongodb+srv://USERNAME:PASSWORD@HOST/?retryWrites=true&w=majority
-```
+If the selected/custom sound cannot be played, NightGuard attempts the built-in Emergency Siren and shows a visible warning. If fallback also fails, it shows **AUDIO PLAYBACK ERROR** without clearing the glucose alarm state.
 
-## Secure credential storage
+## Low glucose alarm (M3+)
 
-- MongoDB URI → Windows Credential Manager via `keyring` (`NightGuard` / `mongodb_uri`)
-- Non-secret settings (database name, poll interval, low threshold) → `%LOCALAPPDATA%\NightGuard\settings.json`
+- Activates when glucose is **strictly below** the configured threshold
+- Loops continuously until a fresh, valid, verified recovery reading clears it
+- Connectivity / stale / invalid / missing data do not silently clear an active alarm
 
 ## Run tests
 
@@ -122,19 +117,16 @@ mongodb+srv://USERNAME:PASSWORD@HOST/?retryWrites=true&w=majority
 pytest
 ```
 
-Tests use synthetic data and mocks only (no MongoDB, keyring secrets, GUI session, or audible playback).
-
 ## Security guidelines
 
 - Never commit real credentials, connection strings, or personal medical data.
 - Never store the MongoDB URI in `.env` or settings.json.
+- Custom sounds stay under LOCALAPPDATA (not the Git repo).
 - Do not disable TLS certificate verification.
-- Automated tests must use synthetic data only.
 
 ## Medical monitoring limitations
 
 - NightGuard is a supplementary tool, not a medical device.
-- It must not replace CGM receiver alarms, pump alarms, or other approved alert systems.
-- Reachable MongoDB does not mean the CGM uploader is working or that the reading is fresh.
+- Manual sound tests do not prove overnight audibility or that a caregiver will wake.
 - Until M6, connectivity/stale failures without an active low alarm may be silent.
 - Always maintain independent, clinically approved monitoring and emergency plans.

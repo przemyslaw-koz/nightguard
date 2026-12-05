@@ -11,7 +11,7 @@ import customtkinter as ctk
 
 from nightguard.alarm import AlarmState, LowGlucoseAlarm
 from nightguard.alarm_settings_dialog import AlarmSettingsDialog
-from nightguard.audio import AlarmAudio
+from nightguard.audio import AlarmAudio, PlaybackPurpose
 from nightguard.connection_dialog import ConnectionConfig, ConnectionDialog
 from nightguard.credentials import CredentialStoreError, get_mongodb_uri
 from nightguard.models import (
@@ -35,6 +35,11 @@ from nightguard.settings import (
     simulation_temp_settings_path,
 )
 from nightguard.simulation import SimulationDataSource
+from nightguard.sounds import (
+    EpisodeSoundPicker,
+    emergency_path,
+    resolve_playback_path,
+)
 
 
 _COLOR_NORMAL = ("gray10", "gray90")
@@ -44,6 +49,7 @@ _COLOR_ALARM = ("#7f1d1d", "#fecaca")
 _COLOR_ALARM_BG = "#3f0a0a"
 _QUEUE_POLL_MS = 200
 _AGE_TICK_MS = 1000
+_TEST_ALARM_MS = 5000
 _SENTINEL = object()
 
 
@@ -60,6 +66,7 @@ class NightGuardApp(ctk.CTk):
         settings_file: Path | None = None,
         alarm: LowGlucoseAlarm | None = None,
         audio: AlarmAudio | None = None,
+        sound_picker: EpisodeSoundPicker | None = None,
         simulation_source: SimulationDataSource | None = None,
     ) -> None:
         super().__init__()
@@ -70,8 +77,8 @@ class NightGuardApp(ctk.CTk):
             self._settings_file = simulation_temp_settings_path()
 
         self.title("NightGuard — SIMULATION" if simulation else "NightGuard")
-        self.geometry("460x720" if simulation else "420x600")
-        self.minsize(380, 520)
+        self.geometry("520x760" if simulation else "480x640")
+        self.minsize(420, 560)
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("dark-blue")
@@ -109,6 +116,9 @@ class NightGuardApp(ctk.CTk):
             self._settings.low_glucose_threshold_mg_dl
         )
         self._audio = audio or AlarmAudio()
+        self._sound_picker = sound_picker or EpisodeSoundPicker()
+        self._test_alarm_token: int | None = None
+        self._test_alarm_after_id: str | None = None
         self._simulation_source = simulation_source or (
             SimulationDataSource() if simulation else None
         )
@@ -256,6 +266,23 @@ class NightGuardApp(ctk.CTk):
         )
         self.alarm_settings_button.pack(side="left", padx=(0, 8))
 
+        self.test_alarm_button = ctk.CTkButton(
+            buttons,
+            text="Test Alarm",
+            width=110,
+            command=self._on_test_alarm,
+        )
+        self.test_alarm_button.pack(side="left", padx=(0, 8))
+
+        self.stop_test_alarm_button = ctk.CTkButton(
+            buttons,
+            text="Stop test",
+            width=90,
+            fg_color=("gray75", "gray35"),
+            command=self._on_stop_test_alarm,
+        )
+        self.stop_test_alarm_button.pack(side="left", padx=(0, 8))
+
         if not self._simulation:
             self.settings_button = ctk.CTkButton(
                 buttons,
@@ -264,6 +291,14 @@ class NightGuardApp(ctk.CTk):
                 command=self.open_connection_dialog,
             )
             self.settings_button.pack(side="left")
+
+        self.test_alarm_label = ctk.CTkLabel(
+            center,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=_COLOR_MUTED,
+        )
+        self.test_alarm_label.pack(pady=(0, 6))
 
         if self._simulation:
             self._build_simulation_controls(center)
@@ -277,6 +312,7 @@ class NightGuardApp(ctk.CTk):
         self.footer_label.pack(side="bottom", pady=(8, 0))
 
         self._refresh_alarm_labels()
+        self._refresh_test_alarm_controls()
 
     def _build_simulation_controls(self, parent: ctk.CTkFrame) -> None:
         panel = ctk.CTkFrame(parent, fg_color=("gray90", "gray20"))
@@ -353,8 +389,11 @@ class NightGuardApp(ctk.CTk):
         self._alarm_dialog = AlarmSettingsDialog(
             self,
             settings=self._settings,
+            audio=self._audio,
+            sound_picker=self._sound_picker,
             simulation=self._simulation,
             settings_path=self._settings_file,
+            real_alarm_active=self._alarm.state == AlarmState.ACTIVE,
             on_saved=self._on_alarm_settings_saved,
         )
 
@@ -365,6 +404,9 @@ class NightGuardApp(ctk.CTk):
             database_name=config.database_name,
             poll_interval_seconds=self._settings.poll_interval_seconds,
             low_glucose_threshold_mg_dl=self._settings.low_glucose_threshold_mg_dl,
+            alarm_sound_id=self._settings.alarm_sound_id,
+            custom_sound_enabled=self._settings.custom_sound_enabled,
+            random_alarm_sound=self._settings.random_alarm_sound,
         )
         self._start_monitoring(config.uri, config.database_name)
 
@@ -378,10 +420,15 @@ class NightGuardApp(ctk.CTk):
                 database_name=settings.database_name,
                 poll_interval_seconds=settings.poll_interval_seconds,
                 low_glucose_threshold_mg_dl=previous_threshold,
+                alarm_sound_id=settings.alarm_sound_id,
+                custom_sound_enabled=settings.custom_sound_enabled,
+                random_alarm_sound=settings.random_alarm_sound,
             )
+        # Newly saved preferences apply to the next alarm episode only.
         self._alarm.configure(self._settings.low_glucose_threshold_mg_dl)
         self._refresh_alarm_labels()
         self._reevaluate_alarm_from_latest()
+        self._refresh_test_alarm_controls()
 
     def _start_simulation_monitoring(self) -> None:
         assert self._simulation_source is not None
@@ -553,24 +600,139 @@ class NightGuardApp(ctk.CTk):
 
     def _apply_alarm_transition(self, transition) -> None:
         if transition.started_playback:
-            ok = self._audio.start()
-            if not ok:
-                self.audio_error_label.configure(text=self._audio.error or "AUDIO PLAYBACK ERROR")
+            self._cancel_test_alarm_timer()
+            sound_id = self._sound_picker.begin_episode(
+                random_mode=self._settings.random_alarm_sound
+                and not self._settings.custom_sound_enabled,
+                preferred_sound_id=self._settings.alarm_sound_id,
+            )
+            path, warning = resolve_playback_path(
+                alarm_sound_id=sound_id,
+                custom_sound_enabled=self._settings.custom_sound_enabled
+                and not self._settings.random_alarm_sound,
+                simulation=self._simulation,
+            )
+            result = self._audio.start_real(
+                path,
+                fallback_path=emergency_path(),
+                config_warning=warning,
+            )
+            self._update_audio_status_labels(result)
         if transition.stopped_playback:
-            self._audio.stop()
+            self._audio.stop_real()
+            self._sound_picker.end_episode()
             if self._audio.error is None:
                 self.audio_error_label.configure(text="")
 
         if self._audio.error and self._alarm.state == AlarmState.ACTIVE:
             self.audio_error_label.configure(text=self._audio.error)
-        elif self._alarm.state != AlarmState.ACTIVE:
-            if self._audio.error and "missing" in (self._audio.error or "").lower():
-                pass
-            elif transition.stopped_playback:
+        elif self._alarm.state != AlarmState.ACTIVE and transition.stopped_playback:
+            if not (self._audio.warning or self._audio.error):
                 self.audio_error_label.configure(text="")
 
         self._refresh_alarm_labels()
         self._apply_alarm_visuals()
+        self._refresh_test_alarm_controls()
+
+    def _update_audio_status_labels(self, result) -> None:
+        if result.error:
+            self.audio_error_label.configure(text=result.error)
+            return
+        if result.warning or result.using_fallback:
+            self.audio_error_label.configure(
+                text=result.warning or "Using fallback alarm sound."
+            )
+            return
+        self.audio_error_label.configure(text="")
+
+    def _on_test_alarm(self) -> None:
+        if self._alarm.state == AlarmState.ACTIVE:
+            self.test_alarm_label.configure(
+                text="Test Alarm unavailable while a real glucose alarm is active.",
+                text_color=_COLOR_WARNING,
+            )
+            return
+        path, warning = resolve_playback_path(
+            alarm_sound_id=self._settings.alarm_sound_id,
+            custom_sound_enabled=self._settings.custom_sound_enabled,
+            simulation=self._simulation,
+        )
+        if self._settings.random_alarm_sound and not self._settings.custom_sound_enabled:
+            chosen = self._sound_picker.preview_choice(
+                random_mode=True,
+                preferred_sound_id=self._settings.alarm_sound_id,
+            )
+            path, warning = resolve_playback_path(
+                alarm_sound_id=chosen,
+                custom_sound_enabled=False,
+                simulation=self._simulation,
+            )
+        result = self._audio.start_preview(
+            path,
+            fallback_path=emergency_path(),
+            config_warning=warning,
+        )
+        if result.ignored:
+            self.test_alarm_label.configure(
+                text=result.warning or "Test Alarm ignored.",
+                text_color=_COLOR_WARNING,
+            )
+            return
+        if not result.ok:
+            self.test_alarm_label.configure(
+                text=result.error or "AUDIO PLAYBACK ERROR",
+                text_color=_COLOR_ALARM,
+            )
+            return
+        self._test_alarm_token = result.token
+        note = "Test Alarm playing (max 5 seconds) — software playback only"
+        if result.warning or result.using_fallback:
+            note = f"{note}; fallback audio in use"
+        self.test_alarm_label.configure(text=note, text_color=_COLOR_WARNING)
+        self._cancel_test_alarm_timer()
+        token = result.token
+        self._test_alarm_after_id = self.after(
+            _TEST_ALARM_MS,
+            lambda: self._on_test_alarm_timeout(token),
+        )
+
+    def _on_test_alarm_timeout(self, token: int) -> None:
+        self._test_alarm_after_id = None
+        self._audio.stop_preview(token)
+        if self._audio.active_purpose != PlaybackPurpose.REAL_ALARM:
+            self.test_alarm_label.configure(
+                text="Test Alarm stopped",
+                text_color=_COLOR_MUTED,
+            )
+
+    def _on_stop_test_alarm(self) -> None:
+        self._cancel_test_alarm_timer()
+        self._audio.stop_preview(self._test_alarm_token)
+        self._test_alarm_token = None
+        if self._audio.active_purpose != PlaybackPurpose.REAL_ALARM:
+            self.test_alarm_label.configure(
+                text="Test Alarm stopped",
+                text_color=_COLOR_MUTED,
+            )
+
+    def _cancel_test_alarm_timer(self) -> None:
+        if self._test_alarm_after_id is not None:
+            try:
+                self.after_cancel(self._test_alarm_after_id)
+            except Exception:  # noqa: BLE001
+                pass
+            self._test_alarm_after_id = None
+
+    def _refresh_test_alarm_controls(self) -> None:
+        active = self._alarm.state == AlarmState.ACTIVE
+        state = "disabled" if active else "normal"
+        self.test_alarm_button.configure(state=state)
+        self.stop_test_alarm_button.configure(state=state)
+        if active:
+            self.test_alarm_label.configure(
+                text="Test Alarm disabled during real glucose alarm",
+                text_color=_COLOR_WARNING,
+            )
 
     def _refresh_alarm_labels(self) -> None:
         threshold = self._alarm.threshold_mg_dl
@@ -698,6 +860,7 @@ class NightGuardApp(ctk.CTk):
                 self.after_cancel(self._age_after_id)
             except Exception:  # noqa: BLE001
                 pass
+        self._cancel_test_alarm_timer()
         self._audio.shutdown()
         self._stop_worker(close_source=True)
         self.destroy()

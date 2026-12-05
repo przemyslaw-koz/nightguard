@@ -207,6 +207,9 @@ class ConnectionDialog(ctk.CTkToplevel):
                         low_glucose_threshold_mg_dl=(
                             self._current_settings.low_glucose_threshold_mg_dl
                         ),
+                        alarm_sound_id=self._current_settings.alarm_sound_id,
+                        custom_sound_enabled=self._current_settings.custom_sound_enabled,
+                        random_alarm_sound=self._current_settings.random_alarm_sound,
                     )
                 )
                 self._result = ConnectionConfig(uri=uri, database_name=database_name)
