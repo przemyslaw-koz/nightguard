@@ -1,0 +1,55 @@
+---
+description: NightGuard project rules — architecture, security, and milestone workflow
+alwaysApply: true
+---
+
+# NightGuard Project Rules
+
+## Project purpose
+
+NightGuard is a lightweight Windows desktop application for monitoring glucose readings stored in a Nightscout MongoDB Atlas database. It is a supplementary overnight glucose monitor that displays the latest reading and provides audible alerts for low glucose, stale readings, and connectivity failures.
+
+It is **not** a replacement for approved CGM or medical device alarms.
+
+## Architectural principles
+
+- Keep the implementation simple, modular, and readable.
+- Avoid overengineering, unnecessary abstractions, dependency injection frameworks, and complex architectural patterns.
+- Separate GUI, database access, monitoring logic, and alarm logic.
+- Business logic must be testable independently of the GUI.
+- All network operations must run outside the GUI thread.
+- GUI updates must happen on the main thread.
+- Use type hints and dataclasses where appropriate.
+- Use UTC internally for measurement timestamps.
+- Use English for source code, comments, documentation, and UI labels.
+- Implement only the currently requested milestone.
+
+## Security and privacy requirements
+
+- Never hardcode credentials, MongoDB connection strings, passwords, API keys, or tokens.
+- Never request actual credentials from the user through the AI chat.
+- Never read, print, search, or expose local credentials or secret files.
+- Never execute commands that dump environment variables or credential stores.
+- Never log connection strings, authentication credentials, or personal medical data.
+- Never use production medical data in automated tests.
+- Use synthetic data for all fixtures and examples.
+- MongoDB access must use a dedicated read-only database account.
+- Production credentials should be stored in Windows Credential Manager through keyring.
+- Do not disable TLS certificate verification.
+- Do not create real secret files.
+- Do not commit credentials or personal data.
+- Do not read real secrets or production medical data.
+
+## Testing requirements
+
+- Automated tests must run without a graphical desktop session.
+- Application startup (GUI window) must happen only through the explicit entry point.
+- Smoke and unit tests must not open GUI windows, initiate network connections, require secrets, or start background threads unless explicitly testing those concerns with safe mocks.
+- Use synthetic data only; never production medical data.
+
+## Milestone-based development workflow
+
+- Implement only the currently requested milestone.
+- Do not implement future milestones prematurely.
+- Mark a milestone complete only after its acceptance criteria are met.
+- Prefer small, reviewable changes aligned with the active milestone in `ROADMAP.md`.
