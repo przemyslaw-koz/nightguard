@@ -21,30 +21,33 @@ Milestone-based development plan. Implement only the active milestone. Mark a mi
 
 ## M1 — Current glucose reading and measurement timestamp
 
-**Status:** Planned
+**Status:** Completed
 
 **Goal:** Display the latest glucose value and its measurement timestamp from Nightscout MongoDB (read-only).
 
 **Acceptance criteria:**
 
-- [ ] Read-only MongoDB access layer retrieves the latest entry using synthetic or user-provided configuration (no hardcoded secrets)
-- [ ] Background worker polls outside the GUI thread
-- [ ] GUI shows glucose value (mg/dL) and measurement time on the main thread
-- [ ] Clear status when not connected or when no reading is available
-- [ ] Unit tests cover parsing/selection of the latest reading with synthetic fixtures
+- [x] Read-only MongoDB access layer retrieves the latest entry using synthetic or user-provided configuration (no hardcoded secrets)
+- [x] Background worker polls outside the GUI thread
+- [x] GUI shows glucose value (mg/dL) and measurement age on the main thread
+- [x] Clear status when not connected or when no reading is available
+- [x] Unit tests cover parsing/selection of the latest reading with synthetic fixtures
+- [x] Manual live-database verification by the user
+
 
 ## M2 — Glucose delta and direction
 
-**Status:** Planned
+**Status:** Implemented — pending manual live-database verification
 
 **Goal:** Show change since the previous reading and direction indicator.
 
 **Acceptance criteria:**
 
-- [ ] Delta between consecutive readings computed in business logic (testable without GUI)
-- [ ] Direction/trend displayed in the UI when available
-- [ ] Missing previous reading handled gracefully
-- [ ] Synthetic fixtures cover rising, falling, and flat cases
+- [x] Delta between consecutive readings computed in business logic (testable without GUI)
+- [x] Direction/trend displayed in the UI when available
+- [x] Missing previous reading handled gracefully
+- [x] Synthetic fixtures cover rising, falling, and flat cases
+- [ ] Manual live-database verification by the user (required before marking M2 fully completed)
 
 ## M3 — Configurable low glucose alarm
 

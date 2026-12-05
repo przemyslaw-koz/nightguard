@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "customtkinter>=5.2.0",
+    "pymongo>=4.10.0",
+    "keyring>=25.0.0",
 ]
 
 [project.optional-dependencies]
