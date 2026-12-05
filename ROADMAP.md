@@ -37,7 +37,7 @@ Milestone-based development plan. Implement only the active milestone. Mark a mi
 
 ## M2 — Glucose delta and direction
 
-**Status:** Implemented — pending manual live-database verification
+**Status:** Completed
 
 **Goal:** Show change since the previous reading and direction indicator.
 
@@ -47,20 +47,21 @@ Milestone-based development plan. Implement only the active milestone. Mark a mi
 - [x] Direction/trend displayed in the UI when available
 - [x] Missing previous reading handled gracefully
 - [x] Synthetic fixtures cover rising, falling, and flat cases
-- [ ] Manual live-database verification by the user (required before marking M2 fully completed)
+- [x] Manual live-database verification by the user
 
 ## M3 — Configurable low glucose alarm
 
-**Status:** Planned
+**Status:** Implemented — pending manual audio/simulation verification
 
-**Goal:** Raise a low-glucose alarm when the reading is at or below a configurable threshold.
+**Goal:** Raise a low-glucose alarm when the reading is below a configurable threshold.
 
 **Acceptance criteria:**
 
-- [ ] Configurable low threshold
-- [ ] Alarm state machine evaluates low glucose independently of the GUI
-- [ ] UI reflects active low-glucose alarm state
-- [ ] Tests cover threshold boundary cases with synthetic values
+- [x] Configurable low threshold
+- [x] Alarm state machine evaluates low glucose independently of the GUI
+- [x] UI reflects active low-glucose alarm state
+- [x] Tests cover threshold boundary cases with synthetic values
+- [ ] Manual audio and simulation verification by the user (required before marking M3 fully completed)
 
 ## M4 — Alarm sound selection and sound testing
 

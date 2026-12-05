@@ -94,7 +94,11 @@ def test_insecure_backend_rejected() -> None:
 def test_settings_do_not_persist_credentials(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     save_settings(
-        AppSettings(database_name="nightscout", poll_interval_seconds=30),
+        AppSettings(
+            database_name="nightscout",
+            poll_interval_seconds=30,
+            low_glucose_threshold_mg_dl=75,
+        ),
         path=path,
     )
     text = path.read_text(encoding="utf-8")
@@ -104,6 +108,27 @@ def test_settings_do_not_persist_credentials(tmp_path: Path) -> None:
     loaded = load_settings(path)
     assert "uri" not in settings_as_dict(loaded)
     assert loaded.database_name == "nightscout"
+    assert loaded.low_glucose_threshold_mg_dl == 75
+
+
+def test_threshold_persists_and_reloads(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(
+        AppSettings(low_glucose_threshold_mg_dl=70),
+        path=path,
+    )
+    loaded = load_settings(path)
+    assert loaded.low_glucose_threshold_mg_dl == 70
+
+
+def test_missing_threshold_loads_as_none(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"database_name": "nightscout", "poll_interval_seconds": 30}\n',
+        encoding="utf-8",
+    )
+    loaded = load_settings(path)
+    assert loaded.low_glucose_threshold_mg_dl is None
 
 
 def test_delete_missing_credentials_is_safe() -> None:

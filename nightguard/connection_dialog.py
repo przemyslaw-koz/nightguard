@@ -36,6 +36,7 @@ class ConnectionDialog(ctk.CTkToplevel):
         *,
         initial_database_name: str = DEFAULT_DATABASE_NAME,
         existing_uri_present: bool = False,
+        current_settings: AppSettings | None = None,
         on_saved: Callable[[ConnectionConfig], None] | None = None,
         credential_saver: Callable[[str], None] | None = None,
         settings_saver: Callable[[AppSettings], None] | None = None,
@@ -49,6 +50,9 @@ class ConnectionDialog(ctk.CTkToplevel):
         self.grab_set()
 
         self._on_saved = on_saved
+        self._current_settings = current_settings or AppSettings(
+            database_name=initial_database_name
+        )
         self._credential_saver = credential_saver or set_mongodb_uri
         self._settings_saver = settings_saver or save_settings
         self._connection_tester = connection_tester or _default_test_connection
@@ -196,7 +200,15 @@ class ConnectionDialog(ctk.CTkToplevel):
             self._connection_tester(uri, database_name)
             if save:
                 self._credential_saver(uri)
-                self._settings_saver(AppSettings(database_name=database_name))
+                self._settings_saver(
+                    AppSettings(
+                        database_name=database_name,
+                        poll_interval_seconds=self._current_settings.poll_interval_seconds,
+                        low_glucose_threshold_mg_dl=(
+                            self._current_settings.low_glucose_threshold_mg_dl
+                        ),
+                    )
+                )
                 self._result = ConnectionConfig(uri=uri, database_name=database_name)
         except CredentialStoreError as exc:
             error_message = str(exc)

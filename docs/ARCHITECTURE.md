@@ -7,133 +7,106 @@ This document describes the intended architecture. Components marked **Implement
 ```text
 ┌─────────────────────────────────────────────────────────────┐
 │                     Main thread (GUI)                       │
-│  CustomTkinter — value, trend, delta, interval, age, status │
-│  after() pumps a thread-safe queue and refreshes age labels │
+│  Display + alarm visuals; after() pumps MonitorUpdate queue │
 └───────────────────────────▲─────────────────────────────────┘
-                            │ MonitorUpdate (GlucoseSnapshot)
+                            │
+          ┌─────────────────┴─────────────────┐
+          │ LowGlucoseAlarm (pure logic)      │
+          │ → AlarmAudio (winsound loop)      │
+          └─────────────────┬─────────────────┘
+                            │
 ┌───────────────────────────┴─────────────────────────────────┐
-│           Background monitoring worker (Implemented M1/M2)  │
-│  Immediate first poll → wait interval → fetch → enqueue     │
-└───────────┬─────────────────────────────────────────────────┘
-            │
-            ▼
-┌───────────────────────┐     ┌───────────────────────────────┐
-│ Read-only MongoDB     │     │ Alarm state machine (Planned) │
-│ latest + previous SGV │     │ Low / stale / connectivity    │
-└───────────────────────┘     └───────────────┬───────────────┘
-                                              │
-                                              ▼
-                                  ┌───────────────────────────┐
-                                  │ Audio playback (Planned)  │
-                                  └───────────────────────────┘
-
-Secure credentials (M1): Windows Credential Manager via keyring
-Local settings (M1): %LOCALAPPDATA%/NightGuard/settings.json
+│           Background monitoring worker (single)             │
+│  Live: GlucoseDataSource (PyMongo)                          │
+│  Sim:  SimulationDataSource (in-memory, no Mongo/keyring)   │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ## Components
 
-### CustomTkinter GUI — Implemented (M0–M2)
+### CustomTkinter GUI — Implemented (M0–M3)
 
-- Runs exclusively on the main thread.
-- Displays glucose value, Nightscout trend glyph, delta, measurement interval, age, connection status, and measurement status.
-- Connection settings dialog configures URI (masked) and database name.
-- Consumes `MonitorUpdate` messages via `queue.Queue` + `after()`.
-- Updates measurement age locally about once per second without extra database queries.
-- When a snapshot is stale or unverified, delta and trend are de-emphasized.
+- Main-thread updates only.
+- Shows glucose, trend, delta, interval, age, connection/measurement status.
+- Alarm status, threshold, LOW GLUCOSE / ALARM ACTIVE visuals, audio error banner.
+- Connection settings + Alarm settings dialogs.
+- Simulation banner and inject controls when launched with `--simulate`.
+- Close confirmation while an alarm is ACTIVE; shutdown stops audio.
 
 ### Background monitoring worker — Implemented (M1/M2)
 
-- `nightguard/monitor.py` uses `threading.Thread`, `threading.Event`, and `queue.Queue`.
-- Performs the first query immediately after connect, then polls on the configured interval (default 30s).
-- Each successful poll publishes one coherent `GlucoseSnapshot` (never mixes readings across cycles).
-- Avoids overlapping queries with a non-blocking lock.
-- Uses a generation counter so obsolete workers cannot update the active GUI.
-- Recovers automatically from transient connectivity failures without spawning extra poller threads.
-- Does not evaluate clinical alarms.
+- Single worker, 30s poll (configurable), generation guard, recovery on connectivity loss.
+- Publishes coherent `GlucoseSnapshot` values.
 
 ### Read-only MongoDB data access — Implemented (M1/M2)
 
-- `nightguard/database.py` uses synchronous PyMongo.
-- One `MongoClient` per active connection; closed on shutdown or reconnect.
-- Bounded timeouts; TLS with normal certificate verification.
-- Reads the latest `entries` document with `type: "sgv"`, then the previous distinct SGV with `date < current`.
-- Projects `type`, `sgv`, `date`, and `direction` only.
-- Detects conflicting SGV values that share a timestamp; conflicts invalidate the latest reading or suppress delta for the previous reading.
-- Distinguishes `ok`, `no_data`, `invalid`, and `connectivity` outcomes.
-- Never writes, indexes, or falls back to an older document when the latest is invalid.
+- Latest + previous distinct SGV; TLS; bounded timeouts; no writes.
 
-### Thread-safe worker ↔ GUI communication — Implemented (M1)
+### Low glucose alarm state machine — Implemented (M3)
 
-- Worker enqueues `MonitorUpdate` values containing an optional `GlucoseSnapshot`.
-- GUI drains the queue on the main thread.
-- Updates from a previous generation are discarded.
+- `nightguard/alarm.py` — independent of GUI and MongoDB.
+- States: `UNCONFIGURED` → `ARMED` → `ACTIVE`.
+- **Boundary:** activates when `glucose_mg_dl < threshold` (exactly at threshold does not activate).
+- Starts playback only on transition into `ACTIVE`; does not restart on repeated lows.
+- Clears only on fresh, valid, verified recovery (`AVAILABLE` + `CONNECTED`, glucose ≥ threshold, measurement not older than the activating reading).
+- Connectivity / missing / invalid / stale / unverified data never silently clears an active alarm.
+- High glucose never triggers an alarm in M3.
+- Delta and trend are ignored for alarm decisions.
 
-### Glucose model — Implemented (M1/M2)
+### Audio playback — Implemented (M3)
 
-- `nightguard/models.py` validates SGV documents, optional direction, UTC timestamps, age/staleness, delta, and interval helpers.
-- Trend glyphs are mapped from Nightscout `direction` only — never inferred from delta.
-- Provisional 10-minute freshness threshold remains visual indication only.
+- `nightguard/audio.py` uses `winsound.PlaySound` with `SND_FILENAME | SND_ASYNC | SND_LOOP`.
+- Default asset: `assets/sounds/emergency_alarm.wav` (generated by `scripts/generate_alarm_sound.py`).
+- Idempotent start/stop; shutdown on exit; missing/failed playback → visible AUDIO PLAYBACK ERROR.
+- Successful start does not prove the physical speaker is audible.
 
-### Local application settings — Implemented (partial, M1)
+### Simulation data source — Implemented (M3)
 
-- Non-secret settings: database name and poll interval in `%LOCALAPPDATA%/NightGuard/settings.json`.
-- Broader settings UI remains planned for later milestones.
+- `nightguard/simulation.py` — in-memory synthetic readings.
+- Never creates `MongoClient`, never touches keyring.
+- Isolated settings via temp path / simulation settings directory.
 
-### Secure credential storage — Implemented (M1)
+### Local settings — Implemented (M1/M3)
 
-- MongoDB URI in Windows Credential Manager via `keyring` (`NightGuard` / `mongodb_uri`).
-- Insecure keyring backends are rejected.
-- Credentials are never stored in `.env`, settings.json, or the repository.
+- `%LOCALAPPDATA%/NightGuard/settings.json`: database name, poll interval, `low_glucose_threshold_mg_dl`.
+- No clinical default threshold — user must configure explicitly to arm.
 
-### Alarm state machine — Planned
+### Secure credentials — Implemented (M1)
 
-- Pure business logic for low glucose, stale data, invalid readings, connectivity failures, snooze, and reactivation.
+- Windows Credential Manager via keyring.
 
-### Audio playback service — Planned
+### Planned
 
-- Windows audio via `winsound` (or equivalent), isolated from GUI and data layers.
+- Alarm sound selection / test (M4)
+- Snooze (M5)
+- Audible connectivity / invalid / stale alarms (M6)
 
-## Delta and distinct measurement selection
+## Alarm state transitions
 
-1. Load the latest SGV document (sort `date` descending).
-2. Reject the latest reading if the same timestamp has conflicting SGV values.
-3. Load the previous document with `date: { $lt: current_date }` (duplicate timestamps of the current reading are excluded).
-4. If the previous timestamp has conflicting SGV values or fails validation, keep the current reading and leave delta unavailable.
-5. Otherwise `delta = current.sgv - previous.sgv` and `interval_seconds` is taken from the real timestamps.
+| From | Event | To | Audio |
+|------|-------|----|-------|
+| UNCONFIGURED | Save valid threshold | ARMED | — |
+| ARMED | Valid reading `< threshold` | ACTIVE | start once |
+| ACTIVE | Repeated low / stale / disconnect / invalid / missing | ACTIVE | no restart |
+| ACTIVE | Fresh verified recovery `>= threshold` | ARMED | stop once |
+| ARMED | Later reading `< threshold` | ACTIVE | start again |
 
-## Connection status versus measurement freshness
+## Milestone boundary (M3)
 
-| Concern | Meaning |
-|---------|---------|
-| Connected | MongoDB query path succeeded |
-| Connection lost | Database unreachable / auth / network failure |
-| Reading available | Latest SGV parsed and within freshness threshold |
-| Stale reading | Valid SGV older than the provisional threshold |
-| Invalid reading | Latest document present but not usable |
-| Unverified reading | Last valid snapshot retained while connectivity is lost |
-| No readings available | Empty collection / no SGV documents |
-
-A successful MongoDB query does **not** mean the upstream CGM uploader is working or that the value is clinically current.
-
-## Milestone boundary (M2)
-
-| Concern | M2 |
+| Concern | M3 |
 |---------|----|
-| GUI shell + connection dialog | Yes |
-| keyring credential storage | Yes |
-| MongoDB latest + previous SGV | Yes |
-| Background polling (single worker) | Yes |
-| Delta / interval / Nightscout trend | Yes |
-| Audible alarms / snooze | No |
-| High/low classification colors | No |
-| System tray / packaging | No |
+| Low glucose audible alarm | Yes |
+| Threshold configuration | Yes |
+| Simulation mode | Yes |
+| Snooze / sound picker | No |
+| High glucose alarm | No |
+| Audible connectivity/stale alarms | No (M6) |
 
 ## Design constraints
 
 - Prefer simple modules over frameworks.
-- Business logic must remain independently testable.
-- Use UTC for measurement timestamps internally.
-- English for code, docs, and UI labels.
+- Business logic independently testable.
+- UTC timestamps internally.
+- English for code, docs, and UI.
 - Implement only the currently requested milestone.
 - Never log connection strings, passwords, or personal medical payloads.

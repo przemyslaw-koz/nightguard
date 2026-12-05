@@ -5,7 +5,6 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import Enum
 from queue import Empty, Queue
 from typing import Protocol
 
@@ -17,21 +16,18 @@ from nightguard.models import (
     is_stale,
 )
 from nightguard.settings import DEFAULT_POLL_INTERVAL_SECONDS
+from nightguard.status import ConnectionStatus, MeasurementStatus
 
-
-class ConnectionStatus(str, Enum):
-    NOT_CONFIGURED = "not_configured"
-    CONNECTING = "connecting"
-    CONNECTED = "connected"
-    CONNECTION_LOST = "connection_lost"
-
-
-class MeasurementStatus(str, Enum):
-    NONE = "no_readings"
-    AVAILABLE = "reading_available"
-    STALE = "stale_reading"
-    INVALID = "invalid_reading"
-    UNVERIFIED = "unverified_reading"
+# Re-export for existing imports.
+__all__ = [
+    "ConnectionStatus",
+    "MeasurementStatus",
+    "MonitorUpdate",
+    "MonitoringWorker",
+    "SupportsFetch",
+    "create_worker",
+    "create_worker_for_uri",
+]
 
 
 @dataclass(frozen=True)
@@ -235,8 +231,24 @@ def create_worker_for_uri(
 ) -> MonitoringWorker:
     """Factory used by the GUI — not invoked on module import."""
     source = GlucoseDataSource(uri, database_name)
-    return MonitoringWorker(
+    return create_worker(
         source,
+        generation=generation,
+        poll_interval_seconds=poll_interval_seconds,
+        result_queue=result_queue,
+    )
+
+
+def create_worker(
+    data_source: SupportsFetch,
+    *,
+    generation: int,
+    poll_interval_seconds: int,
+    result_queue: Queue[MonitorUpdate] | None = None,
+) -> MonitoringWorker:
+    """Create a monitoring worker for any SupportsFetch data source."""
+    return MonitoringWorker(
+        data_source,
         generation=generation,
         poll_interval_seconds=poll_interval_seconds,
         result_queue=result_queue,

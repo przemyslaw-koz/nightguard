@@ -12,15 +12,15 @@ It is intended as a **supplementary overnight glucose monitor**. Its primary pur
 - CustomTkinter (desktop GUI)
 - PyMongo (MongoDB connectivity)
 - keyring (Windows Credential Manager)
+- winsound (Windows alarm audio)
 - pytest (automated testing)
-- winsound (planned — Windows audio)
 - PyInstaller (planned — executable distribution)
 
 ## Current status
 
-Milestone 2 displays the latest glucose value, Nightscout trend direction, delta versus the previous distinct measurement, and the actual interval between those measurements.
+Milestone 3 adds a configurable **audible low glucose alarm** with continuous looping playback, plus an isolated `--simulate` mode for safe manual testing.
 
-**M2 does not provide audible glucose alarms and must not be used as an overnight alarm system.** Direct database connectivity does not guarantee that the upstream CGM uploader is operational.
+**M3 does not support snooze or sound selection.** It does **not** provide audible alerts for connectivity failures or stale data when no low glucose alarm is already active (planned for M6). NightGuard is **not yet ready to replace existing overnight monitoring**. Successful automated tests do not establish clinical reliability.
 
 See [ROADMAP.md](ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -30,6 +30,7 @@ See [ROADMAP.md](ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Python 3.13
 - A dedicated **read-only** MongoDB Atlas user for Nightscout
 - MongoDB Atlas **IP Access List** entry for the PC running NightGuard
+- Working speakers / audio output for alarm verification
 
 ## Installation (Windows PowerShell)
 
@@ -42,17 +43,10 @@ python -m pip install --upgrade pip
 pip install -r requirements-dev.txt
 ```
 
-If dependencies change after an update:
+Regenerate the default alarm sound (optional; asset is already committed):
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
-```
-
-If script execution is restricted, run once (current user):
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+python scripts\generate_alarm_sound.py
 ```
 
 ## Launch the application
@@ -62,13 +56,53 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 python main.py
 ```
 
+## Simulation mode (safe manual alarm testing)
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python main.py --simulate
+```
+
+Simulation mode:
+
+- Never connects to MongoDB
+- Never accesses Windows Credential Manager / keyring
+- Uses isolated temporary settings (does not overwrite live settings)
+- Shows a permanent **SIMULATION MODE** banner
+- Feeds the same monitoring, alarm, and audio paths as live mode
+
+Configure a low threshold via **Alarm settings**, then use the simulation controls to inject synthetic readings.
+
+## Low glucose alarm
+
+1. Open **Alarm settings**.
+2. Enter a low glucose threshold in **mg/dL** and save.
+3. Status becomes **Low glucose alarm armed** and the threshold is shown.
+4. When a valid reading is **strictly below** the threshold, the alarm becomes **ACTIVE**, the UI shows **LOW GLUCOSE**, and `assets/sounds/emergency_alarm.wav` loops via `winsound`.
+5. Exactly **at** the threshold does **not** activate (boundary rule).
+6. Subsequent low readings keep the alarm active without restarting playback.
+7. Only a **fresh, valid, verified** reading at/above the threshold (not older than the activating measurement) clears the alarm and stops audio.
+
+Failure behavior while ACTIVE:
+
+- Connectivity loss, missing data, invalid data, stale data, or unverified data **do not** clear the alarm.
+- Stale readings above the threshold are **not** treated as proof that glucose is currently safe.
+
+Closing the app while an alarm is active requires confirmation; closing stops monitoring and audio.
+
+### Known M3 limitations
+
+- No snooze / mute / dismiss controls
+- No sound selection
+- No audible connectivity or stale-data alarms unless a low glucose alarm is already active (M6)
+- Playback start does not prove the speaker is audible in the room
+
 ## First-run connection configuration
 
-1. Launch the application.
+1. Launch the application (non-simulation).
 2. When no MongoDB URI is stored, a connection dialog appears.
-3. Enter the MongoDB connection URI (masked input) and database name (default: `nightscout`).
-4. Use **Test Connection** to verify connectivity and read access without saving.
-5. Use **Save & Connect** to store settings after a successful validation.
+3. Enter the MongoDB connection URI (masked) and database name (default: `nightscout`).
+4. Use **Test Connection**, then **Save & Connect**.
 
 Expected URI shape (placeholders only):
 
@@ -76,42 +110,10 @@ Expected URI shape (placeholders only):
 mongodb+srv://USERNAME:PASSWORD@HOST/?retryWrites=true&w=majority
 ```
 
-Provide the real URI only through the application GUI. Do not paste credentials into chat, source files, or `.env` files.
-
-Re-open the dialog anytime with **Connection settings** to replace credentials.
-
 ## Secure credential storage
 
-- The MongoDB URI is stored in **Windows Credential Manager** through `keyring`.
-- Service name: `NightGuard`
-- Credential key: `mongodb_uri`
-- Non-secret settings (database name, poll interval) are stored in `%LOCALAPPDATA%\NightGuard\settings.json`.
-- Credentials are never written to the repository, `.env` files, or plaintext config files.
-
-## MongoDB access requirements
-
-- Use a dedicated **read-only** database user.
-- Allow this computer in the Atlas **IP Access List**.
-- NightGuard reads the latest `type: "sgv"` document and the previous distinct SGV (`date` strictly earlier) from `entries`.
-- TLS certificate verification remains enabled.
-
-## Delta, trend, and interval
-
-- **Delta** = current glucose − previous distinct glucose (`+5`, `-7`, or `0`).
-- The previous measurement must have a strictly earlier timestamp; duplicate timestamps are skipped.
-- If the previous reading is missing, invalid, or conflicted, delta shows `—` (never a fake zero).
-- **Trend** comes only from Nightscout `direction` (for example `FortyFiveDown` → `↘`). It is not derived from delta.
-- Missing / `NONE` / `NOT COMPUTABLE` / `RATE OUT OF RANGE` / unknown directions hide the arrow.
-- The UI shows the **actual** interval between the two measurements (not an assumed 5 minutes).
-- When a snapshot is stale or unverified, delta and trend are de-emphasized so they are not treated as a current change.
-
-## Polling behaviour
-
-- After a successful save/connect, NightGuard queries immediately, then about every 30 seconds.
-- Each poll returns one coherent snapshot (current + previous/delta/trend/interval together).
-- Database work runs on a background thread; the GUI stays on the main thread.
-- Measurement age updates about once per second from the stored measurement timestamp (not from the last query time).
-- Connection status (Connected / Connection lost) is separate from measurement freshness (current / stale / invalid / unverified).
+- MongoDB URI → Windows Credential Manager via `keyring` (`NightGuard` / `mongodb_uri`)
+- Non-secret settings (database name, poll interval, low threshold) → `%LOCALAPPDATA%\NightGuard\settings.json`
 
 ## Run tests
 
@@ -120,7 +122,7 @@ Re-open the dialog anytime with **Connection settings** to replace credentials.
 pytest
 ```
 
-Automated tests use synthetic data and mocks only. They do not access MongoDB Atlas or Windows Credential Manager secrets.
+Tests use synthetic data and mocks only (no MongoDB, keyring secrets, GUI session, or audible playback).
 
 ## Security guidelines
 
@@ -134,7 +136,5 @@ Automated tests use synthetic data and mocks only. They do not access MongoDB At
 - NightGuard is a supplementary tool, not a medical device.
 - It must not replace CGM receiver alarms, pump alarms, or other approved alert systems.
 - Reachable MongoDB does not mean the CGM uploader is working or that the reading is fresh.
-- Stale, invalid, and unverified readings (and their deltas/trends) are indicated visually only — there are no audible alarms yet.
-- Displayed delta/trend are informational only and may span irregular intervals.
-- Network outages, stale data, or software faults can delay or suppress alerts.
+- Until M6, connectivity/stale failures without an active low alarm may be silent.
 - Always maintain independent, clinically approved monitoring and emergency plans.
